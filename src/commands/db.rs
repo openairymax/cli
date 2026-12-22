@@ -15,7 +15,11 @@ use std::process::Command;
 
 /// Find the project root directory by locating CMakeLists.txt.
 fn find_project_root() -> Result<PathBuf> {
-    let mut dir = std::env::current_dir()?;
+    find_project_root_from(&std::env::current_dir()?)
+}
+
+fn find_project_root_from(start: &std::path::Path) -> Result<PathBuf> {
+    let mut dir = start.to_path_buf();
     loop {
         if dir.join("CMakeLists.txt").exists() {
             return Ok(dir);
@@ -100,9 +104,26 @@ mod tests {
 
     #[test]
     fn test_find_project_root() {
-        let root = find_project_root();
-        assert!(root.is_ok(), "Should find project root");
-        let root = root.unwrap();
+        // 独立 SDK 快照里没有 AgentRT 的 CMakeLists.txt，测试自建目录树验证
+        // 向上查找逻辑，不依赖 cwd 与进程级目录切换。
+        struct TempTree(PathBuf);
+        impl Drop for TempTree {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let base = std::env::temp_dir().join(format!(
+            "agentrt-console-db-test-{}",
+            std::process::id()
+        ));
+        let nested = base.join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("Failed to create temp tree");
+        let tree = TempTree(base);
+        std::fs::write(tree.0.join("CMakeLists.txt"), "").expect("Failed to write CMakeLists.txt");
+
+        let root = find_project_root_from(&nested).expect("Should find project root");
+        assert_eq!(root, tree.0);
         assert!(root.join("CMakeLists.txt").exists(), "Should contain CMakeLists.txt");
     }
 }
