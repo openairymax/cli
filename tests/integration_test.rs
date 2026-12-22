@@ -74,6 +74,41 @@ fn run_cli_ok_in(args: &[&str], current_dir: &Path) -> std::process::Output {
     output
 }
 
+/// 进程内自建的临时目录守卫，避免额外引入 tempfile 依赖。
+/// Drop 时递归清理，不改变进程级 CWD，测试可并行运行。
+struct TempDir {
+    path: std::path::PathBuf,
+}
+
+impl TempDir {
+    fn new() -> std::io::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "agentrt-console-test-{}-{}-{}",
+            std::process::id(),
+            nanos,
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 /// Create a temporary directory and clean it up after test.
 /// Does NOT change the process-wide CWD to avoid race conditions
 /// when tests run in parallel.
@@ -81,7 +116,7 @@ fn with_temp_dir<F>(test_fn: F)
 where
     F: FnOnce(&Path),
 {
-    let tmp = tempfile::tempdir().expect("Failed to create temp dir");
+    let tmp = TempDir::new().expect("Failed to create temp dir");
     test_fn(tmp.path());
 }
 
